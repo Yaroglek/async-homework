@@ -1,0 +1,38 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    io.kompose.service: service-a
+  name: service-a
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      io.kompose.service: service-a
+  template:
+    metadata:
+      labels:
+        io.kompose.service: service-a
+    spec:
+      containers:
+        - name: service-a
+          image: async-homework-service-a:local
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: SPRING_RABBITMQ_HOST
+              value: rabbitmq
+          ports:
+            - name: http
+              containerPort: 8080
+          readinessProbe:
+            tcpSocket:
+              port: http
+          volumeMounts:
+            - name: data
+              mountPath: /app/data
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: service-a-data

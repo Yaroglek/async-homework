@@ -1,20 +1,35 @@
 services:
   rabbitmq:
     image: rabbitmq:3.13-management
+    hostname: rabbitmq
     ports: ["5672:5672", "15672:15672"]
+    volumes: ["rabbitmq-data:/var/lib/rabbitmq"]
     healthcheck:
       test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
       interval: 5s
       timeout: 5s
       retries: 20
   service-a:
-    build: ./service-a
+    image: async-homework-service-a:local
+    build:
+      context: .
+      dockerfile: service-a/Dockerfile
     ports: ["8080:8080"]
     environment: { SPRING_RABBITMQ_HOST: rabbitmq }
+    volumes: ["service-a-data:/app/data"]
     depends_on:
       rabbitmq: { condition: service_healthy }
   service-b:
-    build: ./service-b
+    image: async-homework-service-b:local
+    build:
+      context: .
+      dockerfile: service-b/Dockerfile
     environment: { SPRING_RABBITMQ_HOST: rabbitmq }
+    volumes: ["service-b-data:/app/data"]
     depends_on:
       rabbitmq: { condition: service_healthy }
+
+volumes:
+  rabbitmq-data:
+  service-a-data:
+  service-b-data:

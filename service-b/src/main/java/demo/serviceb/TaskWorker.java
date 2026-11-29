@@ -1,41 +1,53 @@
 package demo.serviceb;
 
+import demo.messaging.JobMessages;
+import demo.messaging.Outbox;
 import java.time.Instant;
-import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 import org.springframework.amqp.core.Message;
 import org.springframework.amqp.rabbit.annotation.RabbitListener;
-import org.springframework.amqp.rabbit.core.RabbitTemplate;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
-import com.rabbitmq.client.Channel;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @Component
 public class TaskWorker {
-    private final RabbitTemplate rabbit;
-    private final Set<String> completed = ConcurrentHashMap.newKeySet();
-    public TaskWorker(RabbitTemplate rabbit) { this.rabbit = rabbit; }
+    private final JdbcTemplate jdbc;
+    private final Outbox outbox;
+    private final TransactionTemplate transactions;
+
+    public TaskWorker(JdbcTemplate jdbc, Outbox outbox, TransactionTemplate transactions) {
+        this.jdbc = jdbc;
+        this.outbox = outbox;
+        this.transactions = transactions;
+    }
 
     @RabbitListener(queues = "tasks")
-    public void process(TaskMessage task, Message message, Channel channel) throws Exception {
-        long tag = message.getMessageProperties().getDeliveryTag();
-        try {
-            if (completed.contains(task.id())) {
-                System.out.println("Duplicate task " + task.id() + " ignored");
-                channel.basicAck(tag, false);
-                return;
-            }
-            System.out.println("Processing " + task.id() + ": " + task.subject());
+    public void process(JobMessages.Task task, Message message) throws InterruptedException {
+        if (Boolean.TRUE.equals(jdbc.queryForObject(
+                "SELECT EXISTS (SELECT 1 FROM worker_jobs WHERE job_id = ?)", Boolean.class, task.id()))) {
+            return;
+        }
+        boolean failed = task.subject() == null || task.subject().isBlank();
+        String result = null;
+        if (!failed) {
             Thread.sleep(2500);
-            rabbit.convertAndSend("results", new JobCompleted(task.id(), "Completed task: " + task.subject(), Instant.now().toString()));
-            completed.add(task.id());
-            channel.basicAck(tag, false);
-            System.out.println("Completed " + task.id());
-        } catch (Exception e) {
-            channel.basicNack(tag, false, true);
-            System.err.println("Task " + task.id() + " failed and was requeued: " + e.getMessage());
-            if (e instanceof InterruptedException) Thread.currentThread().interrupt();
+            result = "Completed task: " + task.subject();
+        }
+        var event = new JobMessages.Result(task.id(), result, Instant.now().toString(),
+                failed ? "subject must not be blank" : null);
+        transactions.executeWithoutResult(transaction -> saveResult(event, failed, message));
+    }
+
+    private void saveResult(JobMessages.Result event, boolean failed, Message message) {
+        if (!outbox.firstDelivery("task-worker", message, event.id())) {
+            return;
+        }
+        int inserted = jdbc.update("""
+                INSERT INTO worker_jobs (job_id, status, result, error) VALUES (?, ?, ?, ?)
+                ON CONFLICT DO NOTHING
+                """, event.id(), failed ? "FAILED" : "DONE", event.result(), event.error());
+        if (inserted == 1) {
+            outbox.enqueue(failed ? JobMessages.Type.JOB_FAILED : JobMessages.Type.JOB_COMPLETED, event);
         }
     }
-    public record TaskMessage(String id, String subject) {}
-    public record JobCompleted(String id, String result, String completedAt) {}
 }
